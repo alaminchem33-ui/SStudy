@@ -93,6 +93,7 @@ fun FolderDetailScreen(
     BackHandler { onBack() }
 
     val isOwner = folder.ownerUid == currentUserId
+    var buyerPreviewMode by remember { mutableStateOf(false) }
     var selectedTypeFilter by remember { mutableStateOf<NoteFileType?>(null) }
     var filePendingDelete by remember { mutableStateOf<NoteFile?>(null) }
     var confirmDeleteFolder by remember { mutableStateOf(false) }
@@ -190,7 +191,7 @@ fun FolderDetailScreen(
                                 shape = RoundedCornerShape(50.dp)
                             ) {
                                 Text(
-                                    text = if (folder.defaultPriceBdt == 0L) "ফ্রি ফোল্ডার" else "ডিফল্ট ফি: ৳${folder.defaultPriceBdt}",
+                                    text = "আপলোড ফ্রি • ডাউনলোড ফি: ৳${folder.defaultPriceBdt}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -226,10 +227,23 @@ fun FolderDetailScreen(
                                 Icon(Icons.Rounded.CloudUpload, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "PDF, DOC বা JPG নোট আপলোড করুন",
+                                    text = "ফ্রি আপলোড: PDF, DOC বা JPG নোট",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
+                            FilterChip(
+                                selected = buyerPreviewMode,
+                                onClick = { buyerPreviewMode = !buyerPreviewMode },
+                                label = {
+                                    Text(
+                                        text = if (buyerPreviewMode)
+                                            "ক্রেতা ভিউ চালু (পেমেন্ট লক প্রিভিউ)"
+                                        else
+                                            "অন্যরা কীভাবে দেখবে (পেমেন্ট লক প্রিভিউ)",
+                                        color = if (buyerPreviewMode) MaterialTheme.colorScheme.onSecondaryContainer else Color.White
+                                    )
+                                }
+                            )
                         } else {
                             Text(
                                 text = "পেইড ফাইল ডাউনলোড করতে বিকাশ (${PaymentConstants.BKASH_NUMBER}) বা নগদ (${PaymentConstants.NAGAD_NUMBER})-এ পেমেন্ট করে TrxID দিন।",
@@ -337,13 +351,14 @@ fun FolderDetailScreen(
                     } else {
                         items(filteredFiles, key = { it.id }) { file ->
                             val isFileOwner = file.ownerUid == currentUserId
-                            val isUnlocked = isFileOwner || file.priceBdt == 0L || unlockedFileIds.contains(file.id)
+                            val showAsBuyer = !isFileOwner || buyerPreviewMode
+                            val isUnlocked = !showAsBuyer || unlockedFileIds.contains(file.id)
                             val latestPayment = myPayments.firstOrNull { it.fileId == file.id }
                             val isPending = !isUnlocked && latestPayment?.status == PaymentStatus.PENDING.name
 
                             NoteFileCard(
                                 file = file,
-                                isOwner = isFileOwner,
+                                isOwner = isFileOwner && !buyerPreviewMode,
                                 isUnlocked = isUnlocked,
                                 isPendingPayment = isPending,
                                 isTransferBusy = transferState != TransferState.Idle,

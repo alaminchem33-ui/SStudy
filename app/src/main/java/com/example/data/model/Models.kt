@@ -7,6 +7,7 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 object PaymentConstants {
+    const val ADMIN_EMAIL = "alaminislam270@gmail.com"
     const val BKASH_NUMBER = "01521313933"
     const val NAGAD_NUMBER = "01730471248"
     const val MAX_FILE_BYTES = 5 * 1024 * 1024 // 5 MB
@@ -144,3 +145,47 @@ data class FileUnlock(
     val method: String = PaymentMethod.BKASH.name,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class NotePost(
+    @DocumentId val id: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val title: String = "",
+    val message: String = "",
+    val folderId: String = "",
+    val folderName: String = "",
+    val fileId: String = "",
+    val fileName: String = "",
+    val fileType: String = NoteFileType.PDF.name,
+    val priceBdt: Long = 50L,
+    val published: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class MemberStatus(val displayName: String) {
+    ACTIVE("এক্টিভ"),
+    INACTIVE("ইনএক্টিভ");
+
+    companion object {
+        fun fromRaw(raw: String?): MemberStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ACTIVE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AppMember(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val photoUrl: String = "",
+    val status: String = MemberStatus.ACTIVE.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val lastLoginAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

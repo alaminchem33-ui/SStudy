@@ -11,6 +11,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'alaminislam270@gmail.com';
+    }
+
+    function isMemberActive() {
+      return isAdmin() ||
+        !exists(/databases/$(database)/documents/members/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,7 +44,7 @@ service cloud.firestore {
              data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
              data.description is string && data.description.size() <= 300 &&
-             data.defaultPriceBdt is int && data.defaultPriceBdt >= 0 && data.defaultPriceBdt <= 100000 &&
+             data.defaultPriceBdt is int && data.defaultPriceBdt >= 1 && data.defaultPriceBdt <= 100000 &&
              data.accentKey in ['TEAL', 'AMBER', 'INDIGO', 'ROSE', 'FOREST'] &&
              data.fileCount is int && data.fileCount >= 0 && data.fileCount <= 10000 &&
              data.published is bool &&
@@ -49,7 +61,7 @@ service cloud.firestore {
              data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
              data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 5242880 &&
              data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 15 &&
-             data.priceBdt is int && data.priceBdt >= 0 && data.priceBdt <= 100000 &&
+             data.priceBdt is int && data.priceBdt >= 1 && data.priceBdt <= 100000 &&
              data.published is bool &&
              data.downloadCount is int && data.downloadCount >= 0 && data.downloadCount <= 10000000 &&
              isValidTimestamp(data.createdAt) &&
@@ -100,6 +112,33 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/unlocks/$(uid + '_' + fileId));
     }
 
+    function isValidNotePost(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() <= 500 &&
+             isValidId(data.folderId) &&
+             data.folderName is string && data.folderName.size() >= 1 && data.folderName.size() <= 80 &&
+             isValidId(data.fileId) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+             data.fileType in ['PDF', 'DOC', 'JPG'] &&
+             data.priceBdt is int && data.priceBdt >= 1 && data.priceBdt <= 100000 &&
+             data.published is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMember(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 160 &&
+             data.photoUrl is string && data.photoUrl.size() <= 500 &&
+             data.status in ['ACTIVE', 'INACTIVE'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.lastLoginAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     match /folders/{folderId} {
       allow get: if isSignedIn() && isValidId(folderId) &&
                     (existing().ownerUid == request.auth.uid || existing().published == true);
@@ -107,6 +146,7 @@ service cloud.firestore {
                      (resource.data.ownerUid == request.auth.uid || resource.data.published == true);
 
       allow create: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(folderId) &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().keys().hasAll(['ownerUid', 'ownerName', 'name', 'description', 'defaultPriceBdt', 'accentKey', 'fileCount', 'published', 'createdAt', 'updatedAt']) &&
@@ -114,6 +154,7 @@ service cloud.firestore {
                        isValidFolder(incoming());
 
       allow update: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(folderId) &&
                        existing().ownerUid == request.auth.uid &&
                        incoming().ownerUid == existing().ownerUid &&
@@ -122,6 +163,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'defaultPriceBdt', 'accentKey', 'fileCount', 'published', 'updatedAt']);
 
       allow delete: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(folderId) &&
                        existing().ownerUid == request.auth.uid;
     }
@@ -133,6 +175,7 @@ service cloud.firestore {
                      (resource.data.ownerUid == request.auth.uid || resource.data.published == true);
 
       allow create: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(fileId) &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().downloadCount == 0 &&
@@ -143,6 +186,7 @@ service cloud.firestore {
                        get(/databases/$(database)/documents/folders/$(incoming().folderId)).data.ownerUid == request.auth.uid;
 
       allow update: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(fileId) &&
                        incoming().ownerUid == existing().ownerUid &&
                        incoming().folderId == existing().folderId &&
@@ -151,27 +195,29 @@ service cloud.firestore {
                          (existing().ownerUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'priceBdt', 'published', 'downloadCount', 'updatedAt'])) ||
                          ((existing().published == true &&
-                           (existing().priceBdt == 0 || isFileUnlockedForUser(fileId, request.auth.uid))) &&
+                           isFileUnlockedForUser(fileId, request.auth.uid)) &&
                           incoming().downloadCount == existing().downloadCount + 1 &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']))
                        );
 
       allow delete: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(fileId) &&
                        existing().ownerUid == request.auth.uid;
 
       match /chunks/{chunkIndex} {
         allow get: if isSignedIn() &&
+                      isMemberActive() &&
                       isValidId(fileId) &&
                       isValidId(chunkIndex) &&
                       (existing().ownerUid == request.auth.uid ||
                        (get(/databases/$(database)/documents/noteFiles/$(fileId)).data.published == true &&
-                        (get(/databases/$(database)/documents/noteFiles/$(fileId)).data.priceBdt == 0 ||
-                         isFileUnlockedForUser(fileId, request.auth.uid))));
+                        isFileUnlockedForUser(fileId, request.auth.uid)));
 
         allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isSignedIn() &&
+                         isMemberActive() &&
                          isValidId(fileId) &&
                          isValidId(chunkIndex) &&
                          incoming().ownerUid == request.auth.uid &&
@@ -185,6 +231,7 @@ service cloud.firestore {
         allow update: if false;
 
         allow delete: if isSignedIn() &&
+                         isMemberActive() &&
                          isValidId(fileId) &&
                          isValidId(chunkIndex) &&
                          existing().ownerUid == request.auth.uid;
@@ -198,6 +245,7 @@ service cloud.firestore {
                      (resource.data.buyerUid == request.auth.uid || resource.data.ownerUid == request.auth.uid);
 
       allow create: if isSignedIn() &&
+                       isMemberActive() &&
                        isValidId(requestId) &&
                        incoming().buyerUid == request.auth.uid &&
                        incoming().ownerUid != request.auth.uid &&
@@ -247,6 +295,66 @@ service cloud.firestore {
                        getAfter(/databases/$(database)/documents/paymentRequests/$(incoming().paymentRequestId)).data.fileId == incoming().fileId;
 
       allow update, delete: if false;
+    }
+
+    match /notePosts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) &&
+                    (existing().authorUid == request.auth.uid || existing().published == true || isAdmin());
+      allow list: if isSignedIn() &&
+                     (resource.data.authorUid == request.auth.uid || resource.data.published == true || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       isAdmin() &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['authorUid', 'authorName', 'title', 'message', 'folderId', 'folderName', 'fileId', 'fileName', 'fileType', 'priceBdt', 'published', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorUid', 'authorName', 'title', 'message', 'folderId', 'folderName', 'fileId', 'fileName', 'fileType', 'priceBdt', 'published', 'createdAt', 'updatedAt']) &&
+                       isValidNotePost(incoming()) &&
+                       exists(/databases/$(database)/documents/noteFiles/$(incoming().fileId)) &&
+                       get(/databases/$(database)/documents/noteFiles/$(incoming().fileId)).data.ownerUid == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       isAdmin() &&
+                       existing().authorUid == request.auth.uid &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidNotePost(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'priceBdt', 'published', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(postId) &&
+                       (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    match /members/{memberUid} {
+      allow get: if isSignedIn() && isValidId(memberUid) &&
+                    (memberUid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(memberUid) &&
+                       memberUid == request.auth.uid &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll(['uid', 'displayName', 'email', 'photoUrl', 'status', 'createdAt', 'lastLoginAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'status', 'createdAt', 'lastLoginAt', 'updatedAt']) &&
+                       isValidMember(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(memberUid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidMember(incoming()) && (
+                         (memberUid == request.auth.uid &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'lastLoginAt', 'updatedAt'])) ||
+                         (isAdmin() &&
+                          memberUid != request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if false;
     }
   }
 }

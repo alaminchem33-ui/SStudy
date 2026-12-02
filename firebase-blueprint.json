@@ -131,6 +131,66 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server approval timestamp." }
       },
       "required": ["buyerUid", "ownerUid", "fileId", "folderId", "paymentRequestId", "amountBdt", "method", "createdAt"]
+    },
+    "NotePost": {
+      "title": "NotePost",
+      "description": "An admin-published announcement post for a newly uploaded note file, triggering user notifications.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "description": "UID of the admin who published the post." },
+        "authorName": { "type": "string", "description": "Display name of the admin." },
+        "title": { "type": "string", "description": "Post headline." },
+        "message": { "type": "string", "description": "Post details shown to users." },
+        "folderId": { "type": "string", "description": "Parent folder ID." },
+        "folderName": { "type": "string", "description": "Parent folder title." },
+        "fileId": { "type": "string", "description": "Uploaded NoteFile ID." },
+        "fileName": { "type": "string", "description": "Uploaded file name." },
+        "fileType": { "type": "string", "enum": ["PDF", "DOC", "JPG"], "description": "File format." },
+        "priceBdt": { "type": "integer", "description": "Download price in BDT." },
+        "published": { "type": "boolean", "description": "Whether the post is live for all app users." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "authorUid",
+        "authorName",
+        "title",
+        "message",
+        "folderId",
+        "folderName",
+        "fileId",
+        "fileName",
+        "fileType",
+        "priceBdt",
+        "published",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppMember": {
+      "title": "AppMember",
+      "description": "Registered Google Sign-In member profile visible in Admin Panel with ACTIVE/INACTIVE status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID of the member." },
+        "displayName": { "type": "string", "description": "Member display name." },
+        "email": { "type": "string", "description": "Member email address." },
+        "photoUrl": { "type": "string", "description": "Optional profile photo URL." },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"], "description": "Admin-controlled account status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "First login server timestamp." },
+        "lastLoginAt": { "type": "string", "format": "date-time", "description": "Most recent login server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last profile or status update timestamp." }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoUrl",
+        "status",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -153,6 +213,14 @@
     "/unlocks/{unlockId}": {
       "schema": { "$ref": "#/entities/FileUnlock" },
       "description": "Verified download entitlements keyed as {buyerUid}_{fileId}."
+    },
+    "/notePosts/{postId}": {
+      "schema": { "$ref": "#/entities/NotePost" },
+      "description": "Admin-published posts announcing new note uploads to all users."
+    },
+    "/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/AppMember" },
+      "description": "Signed-in members directory managed by Admin (ACTIVE/INACTIVE status)."
     }
   }
 }

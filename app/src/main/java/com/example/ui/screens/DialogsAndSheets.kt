@@ -133,7 +133,7 @@ fun CreateEditFolderDialog(
                 OutlinedTextField(
                     value = priceText,
                     onValueChange = { priceText = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("ডিফল্ট ডাউনলোড মূল্য (৳ টাকা, ফ্রি হলে 0)") },
+                    label = { Text("ডিফল্ট ডাউনলোড মূল্য (৳ টাকা, ন্যূনতম ৳১)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier
@@ -205,7 +205,7 @@ fun CreateEditFolderDialog(
                     val price = priceText.toLongOrNull() ?: -1L
                     when {
                         cleanName.isEmpty() -> errorText = "ফোল্ডারের নাম লিখুন।"
-                        price < 0L || price > 100000L -> errorText = "সঠিক মূল্য দিন (০ থেকে ১,০০,০০০)।"
+                        price < 1L || price > 100000L -> errorText = "ডাউনলোডের জন্য কমপক্ষে ৳১ নির্ধারণ করুন।"
                         else -> onConfirm(cleanName, description.trim(), price, selectedAccent, published)
                     }
                 },
@@ -225,16 +225,35 @@ fun CreateEditFolderDialog(
 @Composable
 fun UploadFileDialog(
     folder: NoteFolder,
+    isAdmin: Boolean = false,
+    defaultPublishAsPost: Boolean = false,
     onDismiss: () -> Unit,
-    onUpload: (uri: Uri, fileName: String, priceBdt: Long, published: Boolean) -> Unit
+    onUpload: (
+        uri: Uri,
+        fileName: String,
+        priceBdt: Long,
+        published: Boolean,
+        publishAsPost: Boolean,
+        postTitle: String,
+        postMessage: String
+    ) -> Unit
 ) {
     val context = LocalContext.current
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("") }
     var detectedType by remember { mutableStateOf<NoteFileType?>(null) }
     var fileSizeBytes by remember { mutableStateOf(0L) }
-    var priceText by remember(folder) { mutableStateOf(folder.defaultPriceBdt.toString()) }
-    var published by remember(folder) { mutableStateOf(folder.published) }
+    var priceText by remember(folder) {
+        mutableStateOf(folder.defaultPriceBdt.coerceAtLeast(50L).toString())
+    }
+    var published by remember(folder, defaultPublishAsPost) {
+        mutableStateOf(folder.published || defaultPublishAsPost)
+    }
+    var publishAsPost by remember(isAdmin, defaultPublishAsPost) {
+        mutableStateOf(isAdmin && defaultPublishAsPost)
+    }
+    var postTitle by remember { mutableStateOf("") }
+    var postMessage by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     fun handleSelectedUri(uri: Uri?) {
@@ -263,6 +282,9 @@ fun UploadFileDialog(
         }
         pickedUri = uri
         fileName = queriedName.take(120)
+        if (postTitle.isBlank()) {
+            postTitle = "নতুন নোট: ${queriedName.take(90)}"
+        }
         detectedType = type
         fileSizeBytes = queriedSize
         errorText = null
@@ -280,7 +302,7 @@ fun UploadFileDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "নোট ফাইল আপলোড",
+                text = if (isAdmin && publishAsPost) "অ্যাডমিন নোট আপলোড ও পোস্ট" else "নোট ফাইল আপলোড",
                 style = MaterialTheme.typography.headlineSmall
             )
         },
@@ -289,6 +311,18 @@ fun UploadFileDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Surface(
+                    color = Color(0xFFDCFCE7),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "আপলোড সম্পূর্ণ ফ্রি • অন্যরা ডাউনলোড করতে চাইলে পেমেন্ট করতে হবে",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF15803D),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 Text(
                     text = "ফোল্ডার: ${folder.name} (সর্বোচ্চ ৫ MB)",
                     style = MaterialTheme.typography.bodyMedium,
@@ -376,7 +410,7 @@ fun UploadFileDialog(
                 OutlinedTextField(
                     value = priceText,
                     onValueChange = { priceText = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("ডাউনলোড ফি (৳ টাকা, ফ্রি হলে 0)") },
+                    label = { Text("ডাউনলোড ফি (৳ টাকা, ন্যূনতম ৳১)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -388,7 +422,73 @@ fun UploadFileDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("পাবলিক শেয়ারিং চালু রাখুন", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = published, onCheckedChange = { published = it })
+                    Switch(
+                        checked = published || publishAsPost,
+                        onCheckedChange = {
+                            if (!publishAsPost) published = it
+                        }
+                    )
+                }
+
+                if (isAdmin) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "পোস্ট আকারে প্রকাশ করুন",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "চালু থাকলে সব ইউজার পোস্ট দেখতে ও নোটিফিকেশন পাবে।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = publishAsPost,
+                                    onCheckedChange = { checked ->
+                                        publishAsPost = checked
+                                        if (checked) published = true
+                                    },
+                                    modifier = Modifier.testTag("publish_as_post_switch")
+                                )
+                            }
+
+                            if (publishAsPost) {
+                                OutlinedTextField(
+                                    value = postTitle,
+                                    onValueChange = { postTitle = it.take(120) },
+                                    label = { Text("পোস্টের শিরোনাম") },
+                                    placeholder = { Text("যেমন: HSC Physics অধ্যায়-৩ নতুন নোট") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("upload_post_title_input")
+                                )
+                                OutlinedTextField(
+                                    value = postMessage,
+                                    onValueChange = { postMessage = it.take(500) },
+                                    label = { Text("পোস্টের বিবরণ (ঐচ্ছিক)") },
+                                    maxLines = 3,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("upload_post_message_input")
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (errorText != null) {
@@ -409,13 +509,21 @@ fun UploadFileDialog(
                     when {
                         uri == null -> errorText = "প্রথমে একটি PDF, DOC বা JPG ফাইল নির্বাচন করুন।"
                         cleanName.isEmpty() -> errorText = "ফাইলের নাম লিখুন।"
-                        price < 0L || price > 100000L -> errorText = "সঠিক মূল্য লিখুন (০ - ১,০০,০০০)।"
-                        else -> onUpload(uri, cleanName, price, published)
+                        price < 1L || price > 100000L -> errorText = "ডাউনলোডের জন্য কমপক্ষে ৳১ নির্ধারণ করুন।"
+                        else -> onUpload(
+                            uri,
+                            cleanName,
+                            price,
+                            published || publishAsPost,
+                            publishAsPost,
+                            postTitle.trim(),
+                            postMessage.trim()
+                        )
                     }
                 },
                 modifier = Modifier.testTag("confirm_upload_button")
             ) {
-                Text("আপলোড করুন")
+                Text(if (isAdmin && publishAsPost) "আপলোড ও পোস্ট করুন" else "ফ্রি আপলোড করুন")
             }
         },
         dismissButton = {
@@ -429,6 +537,7 @@ fun UploadFileDialog(
 @Composable
 fun PaymentCheckoutDialog(
     file: NoteFile,
+    isOwnerPreview: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (method: PaymentMethod, senderNumber: String, transactionId: String, amountBdt: Long, note: String) -> Unit
 ) {
@@ -553,6 +662,21 @@ fun PaymentCheckoutDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                if (isOwnerPreview) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "ক্রেতা প্রিভিউ মোড: অন্য কোনো Google অ্যাকাউন্ট দিয়ে লগইন করলে ব্যবহারকারী এখানে TrxID দিয়ে পেমেন্ট জমা দিলে ডাউনলোড আনলক অনুরোধ আপনার কাছে আসবে।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
                 if (errorText != null) {
                     Text(
                         text = errorText.orEmpty(),
@@ -563,30 +687,32 @@ fun PaymentCheckoutDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val cleanSender = senderNumber.trim()
-                    val cleanTrx = transactionId.trim()
-                    val amount = amountText.toLongOrNull() ?: 0L
-                    when {
-                        cleanSender.length < 10 -> errorText = "সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।"
-                        cleanTrx.length < 4 || !cleanTrx.matches(Regex("^[a-zA-Z0-9_\\-]+$")) ->
-                            errorText = "সঠিক Transaction ID লিখুন (অক্ষর ও সংখ্যা)।"
-                        amount < file.priceBdt -> errorText = "কমপক্ষে ৳${file.priceBdt} পেমেন্ট করতে হবে।"
-                        else -> onSubmit(selectedMethod, cleanSender, cleanTrx, amount, note.trim())
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (selectedMethod == PaymentMethod.BKASH) BkashPink else NagadOrange
-                ),
-                modifier = Modifier.testTag("submit_payment_button")
-            ) {
-                Text("পেমেন্ট জমা দিন")
+            if (!isOwnerPreview) {
+                Button(
+                    onClick = {
+                        val cleanSender = senderNumber.trim()
+                        val cleanTrx = transactionId.trim()
+                        val amount = amountText.toLongOrNull() ?: 0L
+                        when {
+                            cleanSender.length < 10 -> errorText = "সঠিক ১১ ডিজিটের মোবাইল নম্বর দিন।"
+                            cleanTrx.length < 4 || !cleanTrx.matches(Regex("^[a-zA-Z0-9_\\-]+$")) ->
+                                errorText = "সঠিক Transaction ID লিখুন (অক্ষর ও সংখ্যা)।"
+                            amount < file.priceBdt -> errorText = "কমপক্ষে ৳${file.priceBdt} পেমেন্ট করতে হবে।"
+                            else -> onSubmit(selectedMethod, cleanSender, cleanTrx, amount, note.trim())
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (selectedMethod == PaymentMethod.BKASH) BkashPink else NagadOrange
+                    ),
+                    modifier = Modifier.testTag("submit_payment_button")
+                ) {
+                    Text("পেমেন্ট জমা দিন")
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("বাতিল")
+                Text(if (isOwnerPreview) "বন্ধ করুন" else "বাতিল")
             }
         }
     )

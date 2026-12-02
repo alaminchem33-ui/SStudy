@@ -9,11 +9,14 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
+import com.example.data.model.AppMember
 import com.example.data.model.FolderAccent
 import com.example.data.model.FileUnlock
+import com.example.data.model.MemberStatus
 import com.example.data.model.NoteFile
 import com.example.data.model.NoteFileType
 import com.example.data.model.NoteFolder
+import com.example.data.model.NotePost
 import com.example.data.model.PaymentConstants
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentRequest
@@ -183,6 +186,250 @@ class NoteVaultRepository(
         )
     }
 
+    fun observeMyMembership(uid: String): Flow<AppMember?> = flow {
+        require(uid.isNotBlank()) { "User ID must not be blank" }
+        val path = "members/$uid"
+        emitAll(
+            db.collection("members")
+                .document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            AppMember::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.GET, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAllMembers(): Flow<List<AppMember>> = flow {
+        val uid = requireUserId()
+        val path = "members"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AppMember::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.lastLoginAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun syncCurrentUserMembership(
+        displayName: String,
+        email: String,
+        photoUrl: String
+    ): Result<Unit> {
+        var docPath = "members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("members").document(uid)
+            docPath = ref.path
+            val cleanName = displayName.trim()
+                .ifBlank { email.substringBefore("@").ifBlank { "Member" } }
+                .take(80)
+            val cleanEmail = email.trim().take(160)
+            val cleanPhoto = photoUrl.trim().take(500)
+
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                ref.set(
+                    mapOf(
+                        "uid" to uid,
+                        "displayName" to cleanName,
+                        "email" to cleanEmail,
+                        "photoUrl" to cleanPhoto,
+                        "status" to MemberStatus.ACTIVE.name,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "lastLoginAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "email" to cleanEmail,
+                        "photoUrl" to cleanPhoto,
+                        "lastLoginAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMemberStatus(
+        member: AppMember,
+        newStatus: MemberStatus
+    ): Result<Unit> {
+        val docPath = "members/${member.uid}"
+        return try {
+            val uid = requireUserId()
+            val email = auth.currentUser?.email.orEmpty()
+            require(email.equals(PaymentConstants.ADMIN_EMAIL, ignoreCase = true)) {
+                "শুধুমাত্র অ্যাডমিন সদস্যদের স্ট্যাটাস পরিবর্তন করতে পারবেন।"
+            }
+            require(member.uid != uid) { "অ্যাডমিন নিজের অ্যাকাউন্ট ইনএক্টিভ করতে পারবেন না।" }
+
+            db.collection("members").document(member.uid).update(
+                mapOf(
+                    "status" to newStatus.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observePublishedPosts(): Flow<List<NotePost>> = flow {
+        val uid = requireUserId()
+        val path = "notePosts"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("published", true)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        NotePost::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun publishNotePost(
+        folder: NoteFolder,
+        file: NoteFile,
+        title: String,
+        message: String,
+        authorName: String
+    ): Result<String> {
+        var docPath = "notePosts"
+        return try {
+            val uid = requireUserId()
+            val email = auth.currentUser?.email.orEmpty()
+            require(email.equals(PaymentConstants.ADMIN_EMAIL, ignoreCase = true)) {
+                "শুধুমাত্র অ্যাডমিন (${PaymentConstants.ADMIN_EMAIL}) নতুন পোস্ট প্রকাশ করতে পারবেন।"
+            }
+            require(file.ownerUid == uid) { "শুধুমাত্র নিজের আপলোড করা ফাইল পোস্ট করা যাবে।" }
+            require(file.priceBdt in 1L..100000L) {
+                "ডাউনলোড মূল্য কমপক্ষে ৳১ থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।"
+            }
+
+            val cleanTitle = title.trim().ifBlank { "${file.fileName} — নতুন নোট" }.take(120)
+            val cleanMessage = message.trim().take(500)
+            val cleanFolderName = folder.name.trim().ifBlank { "Notes" }.take(80)
+            val cleanAuthorName = authorName.trim().ifBlank { "Admin" }.take(80)
+            val cleanFileName = file.fileName.trim().ifBlank { "note_file" }.take(120)
+            val fileType = NoteFileType.fromRaw(file.fileType).name
+
+            // Ensure the file and folder are published so buyers can access & unlock them
+            if (!folder.published) {
+                db.collection("folders").document(folder.id).update(
+                    mapOf("published" to true, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+            }
+            if (!file.published) {
+                db.collection("noteFiles").document(file.id).update(
+                    mapOf("published" to true, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+            }
+
+            val docRef = db.collection("notePosts").document()
+            docPath = docRef.path
+            val payload = mapOf(
+                "authorUid" to uid,
+                "authorName" to cleanAuthorName,
+                "title" to cleanTitle,
+                "message" to cleanMessage,
+                "folderId" to folder.id,
+                "folderName" to cleanFolderName,
+                "fileId" to file.id,
+                "fileName" to cleanFileName,
+                "fileType" to fileType,
+                "priceBdt" to file.priceBdt,
+                "published" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNotePost(postId: String): Result<Unit> {
+        val docPath = "notePosts/$postId"
+        return try {
+            requireUserId()
+            require(postId.isNotBlank()) { "Post ID required" }
+            db.collection("notePosts").document(postId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPostTarget(folderId: String, fileId: String): Result<Pair<NoteFolder, NoteFile>> {
+        val docPath = "noteFiles/$fileId"
+        return try {
+            requireUserId()
+            val folderSnap = db.collection("folders").document(folderId).get().await()
+            val folder = folderSnap.toObject(
+                NoteFolder::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("পোস্টের ফোল্ডারটি আর পাওয়া যাচ্ছে না।")
+
+            val fileSnap = db.collection("noteFiles").document(fileId).get().await()
+            val file = fileSnap.toObject(
+                NoteFile::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("পোস্টের ফাইলটি আর পাওয়া যাচ্ছে না।")
+
+            Result.success(folder to file)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createFolder(
         ownerName: String,
         name: String,
@@ -197,7 +444,7 @@ class NoteVaultRepository(
             val cleanName = name.trim()
             require(cleanName.length in 1..80) { "ফোল্ডারের নাম ১ থেকে ৮০ অক্ষরের মধ্যে হতে হবে।" }
             val cleanDesc = description.trim().take(300)
-            require(defaultPriceBdt in 0L..100000L) { "মূল্য ০ থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
+            require(defaultPriceBdt in 1L..100000L) { "ডাউনলোড মূল্য কমপক্ষে ১ টাকা থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
             val cleanOwnerName = ownerName.trim().ifBlank { "Note Creator" }.take(80)
 
             val docRef = db.collection("folders").document()
@@ -239,7 +486,7 @@ class NoteVaultRepository(
             val cleanName = name.trim()
             require(cleanName.length in 1..80) { "ফোল্ডারের নাম ১ থেকে ৮০ অক্ষরের মধ্যে হতে হবে।" }
             val cleanDesc = description.trim().take(300)
-            require(defaultPriceBdt in 0L..100000L) { "মূল্য ০ থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
+            require(defaultPriceBdt in 1L..100000L) { "ডাউনলোড মূল্য কমপক্ষে ১ টাকা থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
 
             db.collection("folders").document(folderId).update(
                 mapOf(
@@ -303,7 +550,7 @@ class NoteVaultRepository(
         return try {
             val uid = requireUserId()
             require(folder.ownerUid == uid) { "শুধুমাত্র ফোল্ডারের মালিক ফাইল আপলোড করতে পারবেন।" }
-            require(priceBdt in 0L..100000L) { "মূল্য ০ থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
+            require(priceBdt in 1L..100000L) { "ডাউনলোড মূল্য কমপক্ষে ১ টাকা থেকে ১,০০,০০০ টাকার মধ্যে হতে হবে।" }
 
             val resolved = withContext(Dispatchers.IO) {
                 val resolver = context.contentResolver

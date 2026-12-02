@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,19 +31,32 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private var openPostsSignal by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.hasExtra("post_id") == true) {
+            openPostsSignal += 1
+        }
         setContent {
             NoteVaultTheme {
-                AppContent()
+                AppContent(openPostsSignal = openPostsSignal)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("post_id")) {
+            openPostsSignal += 1
         }
     }
 }
 
 @Composable
-fun AppContent() {
+fun AppContent(openPostsSignal: Int = 0) {
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -76,6 +90,7 @@ fun AppContent() {
         val uid = user.uid
         val displayName = user.displayName.orEmpty()
         val email = user.email.orEmpty()
+        val photoUrl = user.photoUrl?.toString().orEmpty()
         key(uid) {
             val viewModel: NoteVaultViewModel = viewModel(
                 key = uid,
@@ -90,13 +105,15 @@ fun AppContent() {
                             repository = NoteVaultRepository(db),
                             currentUserId = uid,
                             currentUserName = displayName,
-                            currentUserEmail = email
+                            currentUserEmail = email,
+                            currentUserPhotoUrl = photoUrl
                         )
                     }
                 }
             )
             NoteVaultApp(
                 viewModel = viewModel,
+                openPostsSignal = openPostsSignal,
                 onSignedOut = { currentUser = null }
             )
         }

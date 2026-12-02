@@ -7,10 +7,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DownloadedFileResult
 import com.example.data.NoteVaultRepository
+import com.example.data.model.AppMember
 import com.example.data.model.FileUnlock
 import com.example.data.model.FolderAccent
+import com.example.data.model.MemberStatus
 import com.example.data.model.NoteFile
 import com.example.data.model.NoteFolder
+import com.example.data.model.NotePost
+import com.example.data.model.PaymentConstants
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentRequest
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -50,11 +54,17 @@ class NoteVaultViewModel(
     private val repository: NoteVaultRepository,
     val currentUserId: String,
     val currentUserName: String,
-    val currentUserEmail: String
+    val currentUserEmail: String,
+    val currentUserPhotoUrl: String = ""
 ) : ViewModel() {
+
+    val isAdmin: Boolean = currentUserEmail.equals(PaymentConstants.ADMIN_EMAIL, ignoreCase = true)
 
     private val _selectedFolder = MutableStateFlow<ActiveFolderSelection?>(null)
     val selectedFolder: StateFlow<ActiveFolderSelection?> = _selectedFolder.asStateFlow()
+
+    private val _adminFolderForExistingPost = MutableStateFlow<NoteFolder?>(null)
+    val adminFolderForExistingPost: StateFlow<NoteFolder?> = _adminFolderForExistingPost.asStateFlow()
 
     private val _transferState = MutableStateFlow<TransferState>(TransferState.Idle)
     val transferState: StateFlow<TransferState> = _transferState.asStateFlow()
@@ -64,6 +74,28 @@ class NoteVaultViewModel(
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage.asStateFlow()
+
+    val myMembershipState: StateFlow<UiState<AppMember?>> =
+        repository.observeMyMembership(currentUserId)
+            .toUiState("সদস্য প্রোফাইল লোড করা যায়নি")
+
+    val allMembersState: StateFlow<UiState<List<AppMember>>> =
+        if (isAdmin) {
+            repository.observeAllMembers()
+                .toUiState("সদস্য তালিকা লোড করা যায়নি")
+        } else {
+            MutableStateFlow<UiState<List<AppMember>>>(UiState.Success(emptyList())).asStateFlow()
+        }
+
+    init {
+        viewModelScope.launch {
+            repository.syncCurrentUserMembership(
+                displayName = currentUserName,
+                email = currentUserEmail,
+                photoUrl = currentUserPhotoUrl
+            )
+        }
+    }
 
     val myFoldersState: StateFlow<UiState<List<NoteFolder>>> =
         repository.observeMyFolders(currentUserId)
@@ -88,6 +120,24 @@ class NoteVaultViewModel(
             initialValue = UiState.Loading
         )
 
+    val adminFolderFilesState: StateFlow<UiState<List<NoteFile>>> =
+        _adminFolderForExistingPost.flatMapLatest { folder ->
+            if (folder == null) {
+                flowOf(UiState.Success(emptyList()))
+            } else {
+                repository.observeFilesInFolder(folder.id, currentUserId)
+                    .toUiStateFlow("ফোল্ডারের ফাইল লোড করা যায়নি")
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Success(emptyList())
+        )
+
+    val publishedPostsState: StateFlow<UiState<List<NotePost>>> =
+        repository.observePublishedPosts()
+            .toUiState("পোস্ট তালিকা লোড করা যায়নি")
+
     val myUnlocksState: StateFlow<UiState<List<FileUnlock>>> =
         repository.observeMyUnlocks(currentUserId)
             .toUiState("আনলক তথ্য লোড করা যায়নি")
@@ -99,6 +149,32 @@ class NoteVaultViewModel(
     val myPaymentsState: StateFlow<UiState<List<PaymentRequest>>> =
         repository.observeMyPayments(currentUserId)
             .toUiState("আমার পেমেন্ট লোড করা যায়নি")
+
+    fun toggleMemberStatus(member: AppMember) {
+        if (!isAdmin) return
+        val currentStatus = MemberStatus.fromRaw(member.status)
+        val nextStatus = if (currentStatus == MemberStatus.ACTIVE) {
+            MemberStatus.INACTIVE
+        } else {
+            MemberStatus.ACTIVE
+        }
+        viewModelScope.launch {
+            val result = repository.updateMemberStatus(member, nextStatus)
+            result.onSuccess {
+                _actionMessage.value = if (nextStatus == MemberStatus.ACTIVE) {
+                    "${member.displayName}-কে এক্টিভ করা হয়েছে।"
+                } else {
+                    "${member.displayName}-কে ইনএক্টিভ করা হয়েছে।"
+                }
+            }.onFailure { err ->
+                _actionMessage.value = err.message ?: "সদস্যের স্ট্যাটাস পরিবর্তন করা যায়নি।"
+            }
+        }
+    }
+
+    fun setAdminFolderForExistingPost(folder: NoteFolder?) {
+        _adminFolderForExistingPost.value = folder
+    }
 
     fun openFolder(folder: NoteFolder, fromMyFolders: Boolean) {
         _selectedFolder.value = ActiveFolderSelection(folder, fromMyFolders)
@@ -198,9 +274,14 @@ class NoteVaultViewModel(
         fileUri: Uri,
         customFileName: String,
         priceBdt: Long,
-        published: Boolean
+        published: Boolean,
+        publishAsPost: Boolean = false,
+        postTitle: String = "",
+        postMessage: String = ""
     ) {
         if (_transferState.value != TransferState.Idle) return
+        val shouldPublishPost = publishAsPost && isAdmin
+        val effectivePublished = published || shouldPublishPost
         viewModelScope.launch {
             _transferState.value = TransferState.Uploading(
                 fileName = customFileName.ifBlank { "নোট ফাইল" },
@@ -212,7 +293,7 @@ class NoteVaultViewModel(
                 fileUri = fileUri,
                 customFileName = customFileName,
                 priceBdt = priceBdt,
-                published = published,
+                published = effectivePublished,
                 ownerName = currentUserName.ifBlank { currentUserEmail },
                 onProgress = { progress ->
                     _transferState.value = TransferState.Uploading(
@@ -223,9 +304,102 @@ class NoteVaultViewModel(
             )
             _transferState.value = TransferState.Idle
             result.onSuccess { uploaded ->
-                _actionMessage.value = "\"${uploaded.fileName}\" সফলভাবে আপলোড হয়েছে।"
+                if (shouldPublishPost) {
+                    val resolvedTitle = postTitle.trim().ifBlank {
+                        "নতুন নোট: ${uploaded.fileName}"
+                    }
+                    val postResult = repository.publishNotePost(
+                        folder = folder,
+                        file = uploaded,
+                        title = resolvedTitle,
+                        message = postMessage,
+                        authorName = currentUserName.ifBlank { currentUserEmail }
+                    )
+                    postResult.onSuccess {
+                        _actionMessage.value =
+                            "\"${uploaded.fileName}\" আপলোড হয়েছে এবং পোস্ট হিসেবে প্রকাশিত হয়েছে!"
+                    }.onFailure { postErr ->
+                        _actionMessage.value =
+                            "ফাইল আপলোড হয়েছে, তবে পোস্ট করা যায়নি: ${postErr.message ?: "ত্রুটি"}"
+                    }
+                } else {
+                    _actionMessage.value = "\"${uploaded.fileName}\" সফলভাবে আপলোড হয়েছে।"
+                }
             }.onFailure { err ->
                 _actionMessage.value = err.message ?: "ফাইল আপলোড ব্যর্থ হয়েছে।"
+            }
+        }
+    }
+
+    fun publishExistingFileAsPost(
+        folder: NoteFolder,
+        file: NoteFile,
+        title: String,
+        message: String
+    ) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            val result = repository.publishNotePost(
+                folder = folder,
+                file = file,
+                title = title,
+                message = message,
+                authorName = currentUserName.ifBlank { currentUserEmail }
+            )
+            result.onSuccess {
+                _actionMessage.value = "\"${file.fileName}\" পোস্ট আকারে প্রকাশিত হয়েছে!"
+            }.onFailure { err ->
+                _actionMessage.value = err.message ?: "পোস্ট প্রকাশ করা যায়নি।"
+            }
+        }
+    }
+
+    fun deletePost(post: NotePost) {
+        viewModelScope.launch {
+            val result = repository.deleteNotePost(post.id)
+            result.onSuccess {
+                _actionMessage.value = "পোস্ট মুছে ফেলা হয়েছে।"
+            }.onFailure { err ->
+                _actionMessage.value = err.message ?: "পোস্ট মুছে ফেলা যায়নি।"
+            }
+        }
+    }
+
+    fun openPostFolder(post: NotePost) {
+        val myFolders = (myFoldersState.value as? UiState.Success)?.data.orEmpty()
+        val exploreFolders = (exploreFoldersState.value as? UiState.Success)?.data.orEmpty()
+        val localFolder = (myFolders + exploreFolders)
+            .firstOrNull { it.id == post.folderId }
+        if (localFolder != null) {
+            openFolder(localFolder, fromMyFolders = localFolder.ownerUid == currentUserId)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.fetchPostTarget(post.folderId, post.fileId)
+            result.onSuccess { (folder, _) ->
+                openFolder(folder, fromMyFolders = folder.ownerUid == currentUserId)
+            }.onFailure { err ->
+                _actionMessage.value = err.message ?: "পোস্টের ফোল্ডার খোলা যায়নি।"
+            }
+        }
+    }
+
+    fun triggerPostFileAction(
+        context: Context,
+        post: NotePost,
+        unlockedFileIds: Set<String>,
+        onRequirePayment: (NoteFile) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repository.fetchPostTarget(post.folderId, post.fileId)
+            result.onSuccess { (_, file) ->
+                if (file.ownerUid == currentUserId || unlockedFileIds.contains(file.id)) {
+                    downloadFile(context, file)
+                } else {
+                    onRequirePayment(file)
+                }
+            }.onFailure { err ->
+                _actionMessage.value = err.message ?: "ফাইলের তথ্য পাওয়া যায়নি।"
             }
         }
     }

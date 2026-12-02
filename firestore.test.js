@@ -358,8 +358,10 @@ test("Paywall enforces bKash (01521313933) / Nagad (01730471248) payment before 
   );
 });
 
-test("Nagad payment (01730471248) and free file download validation", async () => {
+test("Nagad payment (01730471248) unlocks paid download and zero-price download bypass is rejected", async () => {
   const created = pastDate(10000);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("folders").doc("folder_2").set({
@@ -367,34 +369,12 @@ test("Nagad payment (01730471248) and free file download validation", async () =
       ownerName: "Alamin",
       name: "English",
       description: "Notes",
-      defaultPriceBdt: 0,
+      defaultPriceBdt: 75,
       accentKey: "INDIGO",
-      fileCount: 2,
+      fileCount: 1,
       published: true,
       createdAt: created,
       updatedAt: created,
-    });
-    await db.collection("noteFiles").doc("file_free").set({
-      folderId: "folder_2",
-      ownerUid: OWNER_UID,
-      ownerName: "Alamin",
-      fileName: "vocab_sample.jpg",
-      fileType: "JPG",
-      mimeType: "image/jpeg",
-      sizeBytes: 512,
-      chunkCount: 1,
-      priceBdt: 0,
-      published: true,
-      downloadCount: 0,
-      createdAt: created,
-      updatedAt: created,
-    });
-    await db.collection("noteFiles").doc("file_free").collection("chunks").doc("0").set({
-      fileId: "file_free",
-      ownerUid: OWNER_UID,
-      chunkIndex: 0,
-      dataBase64: "/9j/4AAQ",
-      createdAt: created,
     });
     await db.collection("noteFiles").doc("file_doc").set({
       folderId: "folder_2",
@@ -411,13 +391,40 @@ test("Nagad payment (01730471248) and free file download validation", async () =
       createdAt: created,
       updatedAt: created,
     });
+    await db.collection("noteFiles").doc("file_doc").collection("chunks").doc("0").set({
+      fileId: "file_doc",
+      ownerUid: OWNER_UID,
+      chunkIndex: 0,
+      dataBase64: "UEsDBBQ=",
+      createdAt: created,
+    });
   });
 
-  const buyerDb = testEnv.authenticatedContext(BUYER_UID).firestore();
-  // Free published file is directly downloadable
-  await assertSucceeds(
-    buyerDb.collection("noteFiles").doc("file_free").collection("chunks").doc("0").get()
+  // Zero-price file creation is rejected (upload is free, download always requires payment)
+  await assertFails(
+    ownerDb.collection("noteFiles").doc("file_zero").set({
+      folderId: "folder_2",
+      ownerUid: OWNER_UID,
+      ownerName: "Alamin",
+      fileName: "free_attempt.jpg",
+      fileType: "JPG",
+      mimeType: "image/jpeg",
+      sizeBytes: 512,
+      chunkCount: 1,
+      priceBdt: 0,
+      published: true,
+      downloadCount: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
   );
+
+  const buyerDb = testEnv.authenticatedContext(BUYER_UID).firestore();
+  // Locked before Nagad payment
+  await assertFails(
+    buyerDb.collection("noteFiles").doc("file_doc").collection("chunks").doc("0").get()
+  );
+
   // Valid Nagad payment to 01730471248 succeeds
   await assertSucceeds(
     buyerDb.collection("paymentRequests").doc("pay_nagad_1").set({
@@ -438,4 +445,252 @@ test("Nagad payment (01730471248) and free file download validation", async () =
       updatedAt: pastDate(1000),
     })
   );
+
+  // Owner approves Nagad payment atomically
+  const batch = ownerDb.batch();
+  batch.update(ownerDb.collection("paymentRequests").doc("pay_nagad_1"), {
+    status: "APPROVED",
+    note: "Nagad verified",
+    updatedAt: pastDate(500),
+  });
+  batch.set(ownerDb.collection("unlocks").doc(`${BUYER_UID}_file_doc`), {
+    buyerUid: BUYER_UID,
+    ownerUid: OWNER_UID,
+    fileId: "file_doc",
+    folderId: "folder_2",
+    paymentRequestId: "pay_nagad_1",
+    amountBdt: 75,
+    method: "NAGAD",
+    createdAt: pastDate(500),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Now buyer can download
+  await assertSucceeds(
+    buyerDb.collection("noteFiles").doc("file_doc").collection("chunks").doc("0").get()
+  );
 });
+
+test("Admin Panel posts: verified admin can publish posts; spoofed or non-admin users are rejected", async () => {
+  const created = pastDate(10000);
+  const adminDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "alaminislam270@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const spoofedAdminDb = testEnv.authenticatedContext("spoof_uid", {
+    email: "alaminislam270@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const buyerDb = testEnv.authenticatedContext(BUYER_UID, {
+    email: "buyer@example.com",
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("folders").doc("folder_admin").set({
+      ownerUid: OWNER_UID,
+      ownerName: "Alamin",
+      name: "Admin Notes",
+      description: "Official",
+      defaultPriceBdt: 60,
+      accentKey: "TEAL",
+      fileCount: 1,
+      published: true,
+      createdAt: created,
+      updatedAt: created,
+    });
+    await db.collection("noteFiles").doc("file_admin").set({
+      folderId: "folder_admin",
+      ownerUid: OWNER_UID,
+      ownerName: "Alamin",
+      fileName: "chapter1.pdf",
+      fileType: "PDF",
+      mimeType: "application/pdf",
+      sizeBytes: 2048,
+      chunkCount: 1,
+      priceBdt: 60,
+      published: true,
+      downloadCount: 0,
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  const postPayload = {
+    authorUid: OWNER_UID,
+    authorName: "Alamin",
+    title: "নতুন পদার্থবিজ্ঞান নোট আপলোড হয়েছে",
+    message: "অধ্যায় ১ এর সম্পূর্ণ PDF নোট।",
+    folderId: "folder_admin",
+    folderName: "Admin Notes",
+    fileId: "file_admin",
+    fileName: "chapter1.pdf",
+    fileType: "PDF",
+    priceBdt: 60,
+    published: true,
+    createdAt: pastDate(2000),
+    updatedAt: pastDate(2000),
+  };
+
+  // Non-admin buyer cannot create post
+  await assertFails(
+    buyerDb.collection("notePosts").doc("post_1").set({
+      ...postPayload,
+      authorUid: BUYER_UID,
+    })
+  );
+
+  // Email spoof with email_verified: false is rejected
+  await assertFails(
+    spoofedAdminDb.collection("notePosts").doc("post_spoof").set({
+      ...postPayload,
+      authorUid: "spoof_uid",
+    })
+  );
+
+  // Verified admin creates post successfully
+  await assertSucceeds(
+    adminDb.collection("notePosts").doc("post_1").set(postPayload)
+  );
+
+  // All signed-in users can query published posts feed
+  await assertSucceeds(
+    buyerDb.collection("notePosts").where("published", "==", true).get()
+  );
+  // Unfiltered list on notePosts is rejected for non-admin
+  await assertFails(buyerDb.collection("notePosts").get());
+});
+
+test("Members directory: users register on login, admin lists all & toggles ACTIVE/INACTIVE, inactive users cannot write/download", async () => {
+  const created = pastDate(10000);
+  const adminDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "alaminislam270@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const memberDb = testEnv.authenticatedContext(BUYER_UID, {
+    email: "student1@example.com",
+    email_verified: true,
+  }).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID, {
+    email: "student2@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Member registers own ACTIVE profile on login
+  await assertSucceeds(
+    memberDb.collection("members").doc(BUYER_UID).set({
+      uid: BUYER_UID,
+      displayName: "Rakib Hasan",
+      email: "student1@example.com",
+      photoUrl: "",
+      status: "ACTIVE",
+      createdAt: created,
+      lastLoginAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cannot create someone else's member doc
+  await assertFails(
+    memberDb.collection("members").doc(OTHER_UID).set({
+      uid: OTHER_UID,
+      displayName: "Fake",
+      email: "fake@example.com",
+      photoUrl: "",
+      status: "ACTIVE",
+      createdAt: created,
+      lastLoginAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Regular member CANNOT list all members
+  await assertFails(memberDb.collection("members").get());
+  await assertFails(otherDb.collection("members").doc(BUYER_UID).get());
+
+  // 2. Admin CAN list all members and deactivate BUYER_UID
+  await assertSucceeds(adminDb.collection("members").get());
+  await assertSucceeds(
+    adminDb.collection("members").doc(BUYER_UID).update({
+      status: "INACTIVE",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Admin cannot accidentally deactivate themselves
+  await assertSucceeds(
+    adminDb.collection("members").doc(OWNER_UID).set({
+      uid: OWNER_UID,
+      displayName: "Alamin",
+      email: "alaminislam270@gmail.com",
+      photoUrl: "",
+      status: "ACTIVE",
+      createdAt: created,
+      lastLoginAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    adminDb.collection("members").doc(OWNER_UID).update({
+      status: "INACTIVE",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 3. Inactive member CANNOT reactivate themselves on login refresh, but CAN refresh lastLoginAt keeping status INACTIVE
+  await assertFails(
+    memberDb.collection("members").doc(BUYER_UID).update({
+      status: "ACTIVE",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    memberDb.collection("members").doc(BUYER_UID).update({
+      displayName: "Rakib Hasan",
+      email: "student1@example.com",
+      photoUrl: "",
+      lastLoginAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 4. While INACTIVE, member cannot create a folder
+  await assertFails(
+    memberDb.collection("folders").doc("blocked_folder").set({
+      ownerUid: BUYER_UID,
+      ownerName: "Rakib Hasan",
+      name: "Blocked Folder",
+      description: "",
+      defaultPriceBdt: 50,
+      accentKey: "TEAL",
+      fileCount: 0,
+      published: true,
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 5. Admin reactivates member -> now member CAN create folders again
+  await assertSucceeds(
+    adminDb.collection("members").doc(BUYER_UID).update({
+      status: "ACTIVE",
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertSucceeds(
+    memberDb.collection("folders").doc("allowed_folder").set({
+      ownerUid: BUYER_UID,
+      ownerName: "Rakib Hasan",
+      name: "Allowed Folder",
+      description: "",
+      defaultPriceBdt: 50,
+      accentKey: "TEAL",
+      fileCount: 0,
+      published: true,
+      createdAt: pastDate(300),
+      updatedAt: pastDate(300),
+    })
+  );
+});
+

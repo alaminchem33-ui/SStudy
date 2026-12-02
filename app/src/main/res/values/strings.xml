@@ -3,9 +3,11 @@
     <string name="sign_in_title">আপনার ডিজিটাল নোট ভল্ট</string>
     <string name="sign_in_subtitle">PDF, DOC ও JPG নোট আলাদা ফোল্ডারে আপলোড করুন এবং বিকাশ ও নগদ পেমেন্টের মাধ্যমে শেয়ার ও ডাউনলোড পরিচালনা করুন।</string>
     <string name="sign_in_with_google">Google দিয়ে সাইন ইন করুন</string>
-    <string name="nav_my_folders">আমার ফোল্ডার</string>
+    <string name="nav_my_folders">ফোল্ডার</string>
     <string name="nav_explore">সব নোট</string>
+    <string name="nav_posts">পোস্ট</string>
     <string name="nav_payments">পেমেন্ট</string>
+    <string name="nav_admin">অ্যাডমিন</string>
     <string name="create_folder">নতুন ফোল্ডার</string>
     <string name="upload_note">আপলোড করুন</string>
     <string name="download_note">ডাউনলোড</string>

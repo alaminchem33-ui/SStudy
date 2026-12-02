@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,11 +32,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
@@ -85,9 +92,12 @@ import com.example.R
 import com.example.auth.signOut
 import com.example.data.model.FolderAccent
 import com.example.data.model.NoteFile
+import com.example.data.model.MemberStatus
 import com.example.data.model.NoteFolder
 import com.example.data.model.PaymentConstants
 import com.example.data.model.PaymentStatus
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.notifications.NoteNotificationHelper
 import com.example.ui.NoteVaultViewModel
 import com.example.ui.TransferState
 import com.example.ui.UiState
@@ -98,6 +108,7 @@ import com.example.ui.theme.NagadOrange
 @Composable
 fun NoteVaultApp(
     viewModel: NoteVaultViewModel,
+    openPostsSignal: Int = 0,
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,6 +121,11 @@ fun NoteVaultApp(
     val exploreFoldersState by viewModel.exploreFoldersState.collectAsStateWithLifecycle()
     val selectedFolder by viewModel.selectedFolder.collectAsStateWithLifecycle()
     val folderFilesState by viewModel.folderFilesState.collectAsStateWithLifecycle()
+    val publishedPostsState by viewModel.publishedPostsState.collectAsStateWithLifecycle()
+    val myMembershipState by viewModel.myMembershipState.collectAsStateWithLifecycle()
+    val allMembersState by viewModel.allMembersState.collectAsStateWithLifecycle()
+    val adminSelectedFolder by viewModel.adminFolderForExistingPost.collectAsStateWithLifecycle()
+    val adminFolderFilesState by viewModel.adminFolderFilesState.collectAsStateWithLifecycle()
     val myUnlocksState by viewModel.myUnlocksState.collectAsStateWithLifecycle()
     val incomingPaymentsState by viewModel.incomingPaymentsState.collectAsStateWithLifecycle()
     val myPaymentsState by viewModel.myPaymentsState.collectAsStateWithLifecycle()
@@ -117,11 +133,60 @@ fun NoteVaultApp(
     val lastDownloadedFile by viewModel.lastDownloadedFile.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val isMemberInactive = !viewModel.isAdmin &&
+        ((myMembershipState as? UiState.Success)?.data?.status == MemberStatus.INACTIVE.name)
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var folderBeingEdited by remember { mutableStateOf<NoteFolder?>(null) }
     var showUploadDialogForFolder by remember { mutableStateOf<NoteFolder?>(null) }
+    var uploadDefaultAsPost by remember { mutableStateOf(false) }
     var fileForPaymentCheckout by remember { mutableStateOf<NoteFile?>(null) }
+
+    var hasNotifPermission by remember {
+        mutableStateOf(NoteNotificationHelper.hasNotificationPermission(context))
+    }
+    var promptedNotifOnce by rememberSaveable { mutableStateOf(false) }
+    var seenPostIds by remember {
+        mutableStateOf(NoteNotificationHelper.getSeenPostIds(context))
+    }
+    var unseenPostsCount by remember { mutableIntStateOf(0) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || NoteNotificationHelper.hasNotificationPermission(context)
+    }
+
+    LaunchedEffect(Unit) {
+        NoteNotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasNotifPermission &&
+            !promptedNotifOnce
+        ) {
+            promptedNotifOnce = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(openPostsSignal) {
+        if (openPostsSignal > 0) {
+            viewModel.closeFolder()
+            selectedTab = 2
+        }
+    }
+
+    LaunchedEffect(publishedPostsState, hasNotifPermission) {
+        val posts = (publishedPostsState as? UiState.Success)?.data
+        if (posts != null) {
+            unseenPostsCount = NoteNotificationHelper.notifyNewPostsIfNeeded(
+                context = context,
+                posts = posts,
+                currentUserId = viewModel.currentUserId
+            )
+            seenPostIds = NoteNotificationHelper.getSeenPostIds(context)
+        }
+    }
 
     LaunchedEffect(actionMessage) {
         val msg = actionMessage
@@ -138,6 +203,22 @@ fun NoteVaultApp(
         (myUnlocksState as? UiState.Success)?.data?.map { it.fileId }?.toSet() ?: emptySet()
     }
     val myPaymentsList = (myPaymentsState as? UiState.Success)?.data.orEmpty()
+
+    if (isMemberInactive) {
+        InactiveAccountScreen(
+            userName = viewModel.currentUserName.ifBlank { viewModel.currentUserEmail },
+            userEmail = viewModel.currentUserEmail,
+            onSignOut = {
+                signOut(
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSignOutComplete = onSignedOut
+                )
+            },
+            modifier = modifier
+        )
+        return
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 720.dp
@@ -163,6 +244,26 @@ fun NoteVaultApp(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = {
+                                viewModel.closeFolder()
+                                selectedTab = 2
+                            },
+                            modifier = Modifier.testTag("notifications_bell_button")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unseenPostsCount > 0) {
+                                        Badge { Text(unseenPostsCount.toString()) }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Notifications,
+                                    contentDescription = "নোট পোস্ট নোটিফিকেশন"
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 signOut(
@@ -191,19 +292,36 @@ fun NoteVaultApp(
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
                             icon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
-                            label = { Text(stringResource(id = R.string.nav_my_folders)) },
+                            label = { Text(stringResource(id = R.string.nav_my_folders), maxLines = 1) },
                             modifier = Modifier.testTag("nav_my_folders")
                         )
                         NavigationBarItem(
                             selected = selectedTab == 1,
                             onClick = { selectedTab = 1 },
                             icon = { Icon(Icons.Rounded.Explore, contentDescription = null) },
-                            label = { Text(stringResource(id = R.string.nav_explore)) },
+                            label = { Text(stringResource(id = R.string.nav_explore), maxLines = 1) },
                             modifier = Modifier.testTag("nav_explore")
                         )
                         NavigationBarItem(
                             selected = selectedTab == 2,
                             onClick = { selectedTab = 2 },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (unseenPostsCount > 0) {
+                                            Badge { Text(unseenPostsCount.toString()) }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Campaign, contentDescription = null)
+                                }
+                            },
+                            label = { Text(stringResource(id = R.string.nav_posts), maxLines = 1) },
+                            modifier = Modifier.testTag("nav_posts")
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
                             icon = {
                                 BadgedBox(
                                     badge = {
@@ -215,9 +333,18 @@ fun NoteVaultApp(
                                     Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null)
                                 }
                             },
-                            label = { Text(stringResource(id = R.string.nav_payments)) },
+                            label = { Text(stringResource(id = R.string.nav_payments), maxLines = 1) },
                             modifier = Modifier.testTag("nav_payments")
                         )
+                        if (viewModel.isAdmin) {
+                            NavigationBarItem(
+                                selected = selectedTab == 4,
+                                onClick = { selectedTab = 4 },
+                                icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
+                                label = { Text(stringResource(id = R.string.nav_admin), maxLines = 1) },
+                                modifier = Modifier.testTag("nav_admin")
+                            )
+                        }
                     }
                 }
             },
@@ -232,7 +359,10 @@ fun NoteVaultApp(
                     )
                 } else if (activeSel != null && activeSel.folder.ownerUid == viewModel.currentUserId) {
                     ExtendedFloatingActionButton(
-                        onClick = { showUploadDialogForFolder = activeSel.folder },
+                        onClick = {
+                            uploadDefaultAsPost = viewModel.isAdmin
+                            showUploadDialogForFolder = activeSel.folder
+                        },
                         icon = { Icon(Icons.Rounded.CloudUpload, contentDescription = null) },
                         text = { Text(stringResource(id = R.string.upload_note)) },
                         modifier = Modifier.testTag("upload_note_fab")
@@ -274,6 +404,25 @@ fun NoteVaultApp(
                             icon = {
                                 BadgedBox(
                                     badge = {
+                                        if (unseenPostsCount > 0) {
+                                            Badge { Text(unseenPostsCount.toString()) }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Campaign, contentDescription = null)
+                                }
+                            },
+                            label = { Text(stringResource(id = R.string.nav_posts)) }
+                        )
+                        NavigationRailItem(
+                            selected = selectedTab == 3 && selectedFolder == null,
+                            onClick = {
+                                viewModel.closeFolder()
+                                selectedTab = 3
+                            },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
                                         if (pendingIncomingCount > 0) {
                                             Badge { Text(pendingIncomingCount.toString()) }
                                         }
@@ -284,6 +433,17 @@ fun NoteVaultApp(
                             },
                             label = { Text(stringResource(id = R.string.nav_payments)) }
                         )
+                        if (viewModel.isAdmin) {
+                            NavigationRailItem(
+                                selected = selectedTab == 4 && selectedFolder == null,
+                                onClick = {
+                                    viewModel.closeFolder()
+                                    selectedTab = 4
+                                },
+                                icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
+                                label = { Text(stringResource(id = R.string.nav_admin)) }
+                            )
+                        }
                     }
                 }
 
@@ -316,7 +476,10 @@ fun NoteVaultApp(
                             myPayments = myPaymentsList,
                             transferState = transferState,
                             onBack = { viewModel.closeFolder() },
-                            onUploadClick = { showUploadDialogForFolder = activeSel.folder },
+                            onUploadClick = {
+                                uploadDefaultAsPost = viewModel.isAdmin
+                                showUploadDialogForFolder = activeSel.folder
+                            },
                             onEditFolderClick = { folderBeingEdited = activeSel.folder },
                             onDeleteFolderClick = { viewModel.deleteFolder(activeSel.folder) },
                             onDownloadFile = { file -> viewModel.downloadFile(context, file) },
@@ -330,8 +493,11 @@ fun NoteVaultApp(
                                 pendingIncomingCount = pendingIncomingCount,
                                 onCreateFolder = { showCreateFolderDialog = true },
                                 onOpenFolder = { folder -> viewModel.openFolder(folder, fromMyFolders = true) },
-                                onQuickUpload = { folder -> showUploadDialogForFolder = folder },
-                                onOpenPayments = { selectedTab = 2 }
+                                onQuickUpload = { folder ->
+                                    uploadDefaultAsPost = viewModel.isAdmin
+                                    showUploadDialogForFolder = folder
+                                },
+                                onOpenPayments = { selectedTab = 3 }
                             )
                             1 -> ExploreFoldersTab(
                                 foldersState = exploreFoldersState,
@@ -343,11 +509,68 @@ fun NoteVaultApp(
                                     )
                                 }
                             )
-                            else -> PaymentsTab(
+                            2 -> PostsFeedTab(
+                                postsState = publishedPostsState,
+                                currentUserId = viewModel.currentUserId,
+                                isAdmin = viewModel.isAdmin,
+                                unlockedFileIds = unlockedFileIds,
+                                myPayments = myPaymentsList,
+                                seenPostIds = seenPostIds,
+                                hasNotifPermission = hasNotifPermission,
+                                transferState = transferState,
+                                onRequestNotifPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermissionLauncher.launch(
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        )
+                                    }
+                                },
+                                onMarkPostsSeen = { posts ->
+                                    NoteNotificationHelper.markPostsAsSeen(context, posts.map { it.id })
+                                    seenPostIds = NoteNotificationHelper.getSeenPostIds(context)
+                                    unseenPostsCount = 0
+                                },
+                                onOpenPostFolder = { post -> viewModel.openPostFolder(post) },
+                                onDownloadOrPayPost = { post ->
+                                    viewModel.triggerPostFileAction(
+                                        context = context,
+                                        post = post,
+                                        unlockedFileIds = unlockedFileIds,
+                                        onRequirePayment = { file -> fileForPaymentCheckout = file }
+                                    )
+                                },
+                                onDeletePost = { post -> viewModel.deletePost(post) },
+                                onOpenAdminPanel = { selectedTab = 4 }
+                            )
+                            3 -> PaymentsTab(
                                 incomingPaymentsState = incomingPaymentsState,
                                 myPaymentsState = myPaymentsState,
                                 onApprove = { req -> viewModel.approvePayment(req) },
                                 onReject = { req -> viewModel.rejectPayment(req) }
+                            )
+                            else -> AdminPanelTab(
+                                myFoldersState = myFoldersState,
+                                publishedPostsState = publishedPostsState,
+                                allMembersState = allMembersState,
+                                currentUserId = viewModel.currentUserId,
+                                adminSelectedFolder = adminSelectedFolder,
+                                adminFolderFilesState = adminFolderFilesState,
+                                pendingIncomingCount = pendingIncomingCount,
+                                transferState = transferState,
+                                onCreateFolder = { showCreateFolderDialog = true },
+                                onSelectFolderForExistingPost = { folder ->
+                                    viewModel.setAdminFolderForExistingPost(folder)
+                                },
+                                onUploadAndPostToFolder = { folder ->
+                                    uploadDefaultAsPost = true
+                                    showUploadDialogForFolder = folder
+                                },
+                                onPublishExistingFilePost = { folder, file, title, message ->
+                                    viewModel.publishExistingFileAsPost(folder, file, title, message)
+                                },
+                                onDeletePost = { post -> viewModel.deletePost(post) },
+                                onToggleMemberStatus = { member -> viewModel.toggleMemberStatus(member) },
+                                onOpenPayments = { selectedTab = 3 }
                             )
                         }
                     }
@@ -382,9 +605,21 @@ fun NoteVaultApp(
         val targetFolder = showUploadDialogForFolder!!
         UploadFileDialog(
             folder = targetFolder,
+            isAdmin = viewModel.isAdmin,
+            defaultPublishAsPost = uploadDefaultAsPost,
             onDismiss = { showUploadDialogForFolder = null },
-            onUpload = { uri, fileName, priceBdt, published ->
-                viewModel.uploadFile(context, targetFolder, uri, fileName, priceBdt, published)
+            onUpload = { uri, fileName, priceBdt, published, publishAsPost, postTitle, postMessage ->
+                viewModel.uploadFile(
+                    context = context,
+                    folder = targetFolder,
+                    fileUri = uri,
+                    customFileName = fileName,
+                    priceBdt = priceBdt,
+                    published = published,
+                    publishAsPost = publishAsPost,
+                    postTitle = postTitle,
+                    postMessage = postMessage
+                )
                 showUploadDialogForFolder = null
             }
         )
@@ -394,6 +629,7 @@ fun NoteVaultApp(
         val targetFile = fileForPaymentCheckout!!
         PaymentCheckoutDialog(
             file = targetFile,
+            isOwnerPreview = targetFile.ownerUid == viewModel.currentUserId,
             onDismiss = { fileForPaymentCheckout = null },
             onSubmit = { method, sender, trxId, amount, note ->
                 viewModel.submitPayment(targetFile, method, sender, trxId, amount, note)

@@ -1,0 +1,6 @@
+{
+  "name": "NoteVault",
+  "description": "Organize, upload, and share PDF, DOC, and JPG notes in folders with bKash and Nagad payment-gated downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

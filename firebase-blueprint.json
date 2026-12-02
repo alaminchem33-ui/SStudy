@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "NoteFolder": {
+      "title": "NoteFolder",
+      "description": "A user-created folder organizing uploaded PDF, DOC, and JPG study notes.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the folder owner." },
+        "ownerName": { "type": "string", "description": "Display name of the folder creator." },
+        "name": { "type": "string", "description": "Folder title." },
+        "description": { "type": "string", "description": "Short folder summary." },
+        "defaultPriceBdt": { "type": "integer", "description": "Default price in BDT for files uploaded into this folder." },
+        "accentKey": { "type": "string", "enum": ["TEAL", "AMBER", "INDIGO", "ROSE", "FOREST"], "description": "Visual accent tag for folder styling." },
+        "fileCount": { "type": "integer", "description": "Number of files currently inside the folder." },
+        "published": { "type": "boolean", "description": "Whether other signed-in users can discover this folder." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server last update timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "ownerUid",
+        "ownerName",
+        "name",
+        "description",
+        "defaultPriceBdt",
+        "accentKey",
+        "fileCount",
+        "published",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NoteFile": {
+      "title": "NoteFile",
+      "description": "Metadata for an uploaded PDF, DOC, or JPG note file stored inside a folder.",
+      "type": "object",
+      "properties": {
+        "folderId": { "type": "string", "description": "Parent folder document ID." },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the uploader." },
+        "ownerName": { "type": "string", "description": "Display name of the uploader." },
+        "fileName": { "type": "string", "description": "Original or customized file name." },
+        "fileType": { "type": "string", "enum": ["PDF", "DOC", "JPG"], "description": "Categorized note file type." },
+        "mimeType": { "type": "string", "description": "MIME type of the file." },
+        "sizeBytes": { "type": "integer", "description": "Total file size in bytes." },
+        "chunkCount": { "type": "integer", "description": "Number of Base64 payload chunks in the chunks subcollection." },
+        "priceBdt": { "type": "integer", "description": "Download price in Bangladeshi Taka (0 = free)." },
+        "published": { "type": "boolean", "description": "Whether other users can see and purchase this file." },
+        "downloadCount": { "type": "integer", "description": "Total completed downloads." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "folderId",
+        "ownerUid",
+        "ownerName",
+        "fileName",
+        "fileType",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "priceBdt",
+        "published",
+        "downloadCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FileChunk": {
+      "title": "FileChunk",
+      "description": "A Base64-encoded binary slice of a NoteFile.",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "description": "Parent NoteFile ID." },
+        "ownerUid": { "type": "string", "description": "Owner UID matching the parent NoteFile." },
+        "chunkIndex": { "type": "integer", "description": "Zero-based chunk order index." },
+        "dataBase64": { "type": "string", "description": "Base64-encoded chunk bytes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." }
+      },
+      "required": ["fileId", "ownerUid", "chunkIndex", "dataBase64", "createdAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "A bKash (01521313933) or Nagad (01730471248) payment verification submission to unlock file download.",
+      "type": "object",
+      "properties": {
+        "buyerUid": { "type": "string", "description": "UID of the user requesting download access." },
+        "buyerName": { "type": "string", "description": "Display name of the buyer." },
+        "ownerUid": { "type": "string", "description": "UID of the note owner verifying the payment." },
+        "folderId": { "type": "string", "description": "Parent folder ID." },
+        "fileId": { "type": "string", "description": "Target NoteFile ID." },
+        "fileName": { "type": "string", "description": "Target NoteFile name." },
+        "method": { "type": "string", "enum": ["BKASH", "NAGAD"], "description": "Mobile financial service used." },
+        "receiverNumber": { "type": "string", "enum": ["01521313933", "01730471248"], "description": "Merchant/owner personal bKash or Nagad number." },
+        "senderNumber": { "type": "string", "description": "Buyer mobile number used to send money." },
+        "transactionId": { "type": "string", "description": "bKash or Nagad TrxID." },
+        "amountBdt": { "type": "integer", "description": "Paid amount in BDT." },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"], "description": "Verification status." },
+        "note": { "type": "string", "description": "Optional verification note from buyer or owner." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "buyerUid",
+        "buyerName",
+        "ownerUid",
+        "folderId",
+        "fileId",
+        "fileName",
+        "method",
+        "receiverNumber",
+        "senderNumber",
+        "transactionId",
+        "amountBdt",
+        "status",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FileUnlock": {
+      "title": "FileUnlock",
+      "description": "Immutable entitlement granting a buyer download access to a paid NoteFile.",
+      "type": "object",
+      "properties": {
+        "buyerUid": { "type": "string", "description": "Authorized buyer UID." },
+        "ownerUid": { "type": "string", "description": "Note owner UID who approved the unlock." },
+        "fileId": { "type": "string", "description": "Unlocked NoteFile ID." },
+        "folderId": { "type": "string", "description": "Parent folder ID." },
+        "paymentRequestId": { "type": "string", "description": "Associated approved PaymentRequest ID." },
+        "amountBdt": { "type": "integer", "description": "Verified payment amount in BDT." },
+        "method": { "type": "string", "enum": ["BKASH", "NAGAD"], "description": "Payment method." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server approval timestamp." }
+      },
+      "required": ["buyerUid", "ownerUid", "fileId", "folderId", "paymentRequestId", "amountBdt", "method", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/NoteFolder" },
+      "description": "Note folders created by users."
+    },
+    "/noteFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/NoteFile" },
+      "description": "Uploaded PDF, DOC, and JPG note file metadata."
+    },
+    "/noteFiles/{fileId}/chunks/{chunkIndex}": {
+      "schema": { "$ref": "#/entities/FileChunk" },
+      "description": "Protected binary chunks for NoteFiles, gated by ownership or verified payment unlock."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "bKash and Nagad payment verification requests submitted by buyers."
+    },
+    "/unlocks/{unlockId}": {
+      "schema": { "$ref": "#/entities/FileUnlock" },
+      "description": "Verified download entitlements keyed as {buyerUid}_{fileId}."
+    }
+  }
+}
